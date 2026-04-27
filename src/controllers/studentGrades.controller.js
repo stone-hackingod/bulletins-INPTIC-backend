@@ -10,11 +10,15 @@ const { Op } = require('sequelize');
 // Récupérer les notes de l'étudiant connecté (filtrées par son groupe)
 const getMyGrades = async (req, res, next) => {
   try {
-    const userId = req.user.id;
-    
-    // Trouver l'étudiant lié à cet utilisateur
+    console.log('[getMyGrades] User email:', req.user.email);
+    console.log('[getMyGrades] User role:', req.user.role);
+
+    // Trouver l'étudiant via son matricule extrait de l'email
+    const matricule = req.user.email.replace('@student.inptic.ga', '');
+    console.log('[getMyGrades] Matricule extrait:', matricule);
+
     const student = await Student.findOne({
-      where: { userId },
+      where: { matricule },
       include: [{
         model: Group,
         as: 'Group',
@@ -28,13 +32,16 @@ const getMyGrades = async (req, res, next) => {
         }]
       }]
     });
-    
+
     if (!student) {
+      console.log('[getMyGrades] ❌ Étudiant non trouvé pour matricule:', matricule);
       return res.status(404).json({
         success: false,
         message: 'Étudiant non trouvé pour cet utilisateur'
       });
     }
+
+    console.log('[getMyGrades] ✅ Étudiant trouvé:', student.id, student.firstName, student.lastName);
     
     // Récupérer les IDs des UE du groupe
     const groupUEIds = student.Group?.UEs?.map(ue => ue.id) || [];
@@ -94,18 +101,18 @@ const getMyGrades = async (req, res, next) => {
 // Récupérer le bulletin de l'étudiant connecté
 const getMyBulletin = async (req, res, next) => {
   try {
-    const userId = req.user.id;
     const { semester } = req.query; // 'S5', 'S6', ou null pour annuel
-    
-    // Trouver l'étudiant
+
+    // Trouver l'étudiant via son matricule extrait de l'email
+    const matricule = req.user.email.replace('@student.inptic.ga', '');
     const student = await Student.findOne({
-      where: { userId },
+      where: { matricule },
       include: [{
         model: Group,
         as: 'Group'
       }]
     });
-    
+
     if (!student) {
       return res.status(404).json({
         success: false,
@@ -127,13 +134,15 @@ const getMyBulletin = async (req, res, next) => {
           as: 'Semester'
         }]
       });
-      
+
+      const semesterId = semester === 'S5' ? 1 : 2;
+
       const ueResults = await UEResult.findAll({
         where: { studentId: student.id },
         include: [{
           model: UE,
           as: 'UE',
-          where: { semesterId: semester === 'S5' ? 1 : 2 },
+          where: { semesterId },
           include: [{
             model: Subject,
             as: 'Subjects',
@@ -145,11 +154,38 @@ const getMyBulletin = async (req, res, next) => {
           }]
         }]
       });
-      
+
+      // Calculer les crédits acquis
+      const totalCreditsAcquired = ueResults.reduce(
+        (sum, ue) => sum + (ue.creditsAcquired || 0),
+        0
+      );
+
+      // Utiliser totalCreditsRequired stocké, ou le calculer si non disponible (pour les anciens enregistrements)
+      let totalCreditsRequired = semesterResult?.totalCreditsRequired || 0;
+      if (totalCreditsRequired === 0) {
+        // Calculer les crédits requis pour le semestre à partir des UE
+        const allUEsInSemester = await UE.findAll({
+          where: { semesterId },
+          include: [{
+            model: Subject,
+            as: 'Subjects'
+          }]
+        });
+        totalCreditsRequired = allUEsInSemester.reduce(
+          (sum, ue) => sum + (ue.Subjects || []).reduce((s, sub) => s + (sub.credits || 0), 0),
+          0
+        );
+      }
+
       resultData = {
         type: 'semester',
         semester,
-        semesterResult,
+        semesterResult: {
+          ...semesterResult?.toJSON(),
+          totalCreditsRequired: totalCreditsRequired,
+          totalCreditsAcquired: totalCreditsAcquired
+        },
         ueResults
       };
     } else {
@@ -169,9 +205,17 @@ const getMyBulletin = async (req, res, next) => {
         where: { studentId: student.id, semesterId: 2 }
       });
       
+      // Calculer les crédits totaux acquis pour l'année
+      const totalCreditsAcquired = (s5Result?.totalCredits || 0) + (s6Result?.totalCredits || 0);
+      const totalCreditsRequired = 60; // S5=30 + S6=30
+
       resultData = {
         type: 'annual',
-        annualResult,
+        annualResult: {
+          ...annualResult?.toJSON(),
+          totalCreditsAcquired: totalCreditsAcquired,
+          totalCreditsRequired: totalCreditsRequired
+        },
         s5Result,
         s6Result
       };

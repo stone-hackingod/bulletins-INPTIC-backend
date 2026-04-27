@@ -20,7 +20,13 @@ const SemesterResult = sequelize.define('SemesterResult', {
   },
   totalCredits: {
     type: DataTypes.INTEGER,
-    defaultValue: 0
+    defaultValue: 0,
+    comment: 'Crédits acquis par l\'étudiant'
+  },
+  totalCreditsRequired: {
+    type: DataTypes.INTEGER,
+    defaultValue: 0,
+    comment: 'Total des crédits requis pour le semestre'
   },
   isValidated: {
     type: DataTypes.BOOLEAN,

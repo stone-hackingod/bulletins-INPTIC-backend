@@ -1,5 +1,7 @@
 const { Grade, Student, Subject, UE, Semester, SubjectResult, UEResult, SemesterResult, AnnualResult, sequelize } = require('../models');
 const calculationService = require('../services/calculation.service');
+const emailService = require('../services/emailService');
+const ActivityService = require('../services/activityService');
 
 // Récupérer toutes les notes d'un étudiant
 const getGradesByStudent = async (req, res, next) => {
@@ -74,6 +76,32 @@ const upsertGrade = async (req, res, next) => {
     
     await transaction.commit();
     
+    // Récupérer la note complète avec les associations pour la notification
+    const gradeWithDetails = await Grade.findByPk(grade.id, {
+      include: [
+        { model: Student, attributes: ['firstName', 'lastName', 'matricule'] },
+        { model: Subject, attributes: ['name'] }
+      ]
+    });
+    
+    // Envoyer une notification email à l'admin (async, non bloquant)
+    emailService.notifyNewGrade(gradeWithDetails, req.user).catch(err => {
+      console.error('Erreur notification email new grade:', err);
+    });
+
+    // Logger l'activité de note (création ou modification)
+    if (existingGrade) {
+      // Modification de note existante
+      ActivityService.logUpdateGrade(gradeWithDetails, req.user, existingGrade.value).catch(err => {
+        console.error('Erreur logging activité update grade:', err);
+      });
+    } else {
+      // Nouvelle note
+      ActivityService.logCreateGrade(gradeWithDetails, req.user).catch(err => {
+        console.error('Erreur logging activité create grade:', err);
+      });
+    }
+    
     res.json({ 
       success: true, 
       message: 'Note enregistrée et calculs mis à jour',
@@ -138,28 +166,17 @@ try {
       data.cc, data.exam, data.rattrapage, data.subject.evaluationMode
     );
 
-    // Find existing or create/update explicitly
-    const existingSubjectResult = await SubjectResult.findOne({
-      where: { studentId, subjectId: parseInt(subjectId) },
-      transaction
-    });
-    
-    if (existingSubjectResult) {
-      await existingSubjectResult.update({
-        average,
-        rattrapageUsed: data.rattrapage !== null,
-        updatedAt: new Date()
-      }, { transaction });
-      console.log(`SubjectResult mis à jour: studentId=${studentId}, subjectId=${subjectId}, average=${average}`);
-    } else {
-      await SubjectResult.create({
+    await SubjectResult.upsert({
         studentId,
         subjectId: parseInt(subjectId),
         average,
         rattrapageUsed: data.rattrapage !== null
-      }, { transaction });
-      console.log(`SubjectResult créé: studentId=${studentId}, subjectId=${subjectId}, average=${average}`);
-    }
+      }, {
+        transaction,
+        conflictFields: ['studentId', 'subjectId'],
+        updateOnConflict: ['average', 'rattrapageUsed', 'updatedAt']
+      });
+      console.log(`SubjectResult upsert: studentId=${studentId}, subjectId=${subjectId}, average=${average}`);
   }
   
   const parseStoredAverage = (val) => {
@@ -167,6 +184,12 @@ try {
     const n = parseFloat(String(val));
     return Number.isNaN(n) ? null : n;
   };
+
+  // Récupérer les absences de l'étudiant pour appliquer la pénalité
+  const { Absence } = require('../models');
+  const absences = await Absence.findAll({ where: { studentId }, transaction });
+  const totalAbsenceHours = absences.reduce((sum, a) => sum + (a.hours || 0), 0);
+  const absencePenalty = totalAbsenceHours * 0.01; // 0.01 point par heure d'absence
 
   const allSubjectRows = await SubjectResult.findAll({
     where: { studentId },
@@ -217,7 +240,10 @@ try {
         }
       }
     }
-    const semesterAverage = calculationService.calculateUEAverage(flatSemester);
+    const semesterAverage = calculationService.calculateSemesterAverage(flatSemester);
+
+    // Appliquer la pénalité d'absence à la moyenne du semestre
+    const finalSemesterAverage = calculationService.applyAbsencePenalty(semesterAverage, totalAbsenceHours);
 
     let totalCreditsAcquired = 0;
     for (const ue of allUEsInSemester) {
@@ -234,60 +260,52 @@ try {
       const ueTotalCredits =
         (ue.Subjects || []).reduce((sum, s) => sum + (parseFloat(s.credits) || 0), 0) || 0;
 
-      const validation = calculationService.validateUE(ueAverage, semesterAverage, ueTotalCredits);
+      console.log(`[recalculateAllForStudent] UE ${ue.code}: average=${ueAverage}, totalCredits=${ueTotalCredits}, subjects=${ue.Subjects?.length}`);
+
+      const validation = calculationService.validateUE(ueAverage, finalSemesterAverage, ueTotalCredits);
+
+      console.log(`[recalculateAllForStudent] UE ${ue.code} validation: isValidated=${validation.isValidated}, creditsAcquired=${validation.creditsAcquired}`);
 
       const existingUEResult = await UEResult.findOne({
         where: { studentId, ueId: ue.id },
         transaction
       });
-      if (existingUEResult) {
-        await existingUEResult.update({
-          average: ueAverage,
-          creditsAcquired: validation.creditsAcquired,
-          isCompensated: validation.isCompensated,
-          isValidated: validation.isValidated,
-          updatedAt: new Date()
-        }, { transaction });
-      } else {
-        await UEResult.create({
-          studentId,
-          ueId: ue.id,
-          average: ueAverage,
-          creditsAcquired: validation.creditsAcquired,
-          isCompensated: validation.isCompensated,
-          isValidated: validation.isValidated
-        }, { transaction });
-      }
+      // Utiliser upsert pour éviter les erreurs de doublons
+      await UEResult.upsert({
+        studentId,
+        ueId: ue.id,
+        average: ueAverage,
+        creditsAcquired: validation.creditsAcquired,
+        isCompensated: validation.isCompensated,
+        isValidated: validation.isValidated
+      }, {
+        transaction,
+        conflictFields: ['studentId', 'ueId'],
+        updateOnConflict: ['average', 'creditsAcquired', 'isCompensated', 'isValidated', 'updatedAt']
+      });
 
       totalCreditsAcquired += validation.creditsAcquired;
     }
 
     const isValidated = calculationService.validateSemester(totalCreditsAcquired, requiredSemesterCredits);
 
-    const existingSemesterResult = await SemesterResult.findOne({
-      where: { studentId, semesterId },
-      transaction
+    // Utiliser upsert pour éviter les erreurs de doublons
+    await SemesterResult.upsert({
+      studentId,
+      semesterId,
+      average: finalSemesterAverage,
+      totalCredits: totalCreditsAcquired,
+      totalCreditsRequired: requiredSemesterCredits,
+      isValidated
+    }, {
+      transaction,
+      conflictFields: ['studentId', 'semesterId'],
+      updateOnConflict: ['average', 'totalCredits', 'totalCreditsRequired', 'isValidated', 'updatedAt']
     });
-    if (existingSemesterResult) {
-      await existingSemesterResult.update({
-        average: semesterAverage,
-        totalCredits: totalCreditsAcquired,
-        isValidated,
-        updatedAt: new Date()
-      }, { transaction });
-    } else {
-      await SemesterResult.create({
-        studentId,
-        semesterId,
-        average: semesterAverage,
-        totalCredits: totalCreditsAcquired,
-        isValidated
-      }, { transaction });
-    }
 
     semesterResults.push({
       semesterId,
-      average: semesterAverage,
+      average: finalSemesterAverage,
       isValidated,
       totalCredits: totalCreditsAcquired
     });
@@ -319,27 +337,19 @@ try {
   
   const mention = calculationService.calculateMention(annualAverage);
   
-  const existingAnnualResult = await AnnualResult.findOne({
-    where: { studentId, academicYear: '2024-2025' },
-    transaction
+  // Utiliser upsert pour éviter les erreurs de doublons
+  await AnnualResult.upsert({
+    studentId,
+    academicYear: '2024-2025',
+    average: annualAverage,
+    totalCredits: (s5Result?.totalCredits || 0) + (s6Result?.totalCredits || 0),
+    decision,
+    mention
+  }, {
+    transaction,
+    conflictFields: ['studentId', 'academicYear'],
+    updateOnConflict: ['average', 'totalCredits', 'decision', 'mention', 'updatedAt']
   });
-  if (existingAnnualResult) {
-    await existingAnnualResult.update({
-      average: annualAverage,
-      totalCredits: (s5Result?.totalCredits || 0) + (s6Result?.totalCredits || 0),
-      decision,
-      mention,
-      updatedAt: new Date()
-    }, { transaction });
-  } else {
-    await AnnualResult.create({
-      studentId,
-      academicYear: '2024-2025',
-      average: annualAverage,
-      totalCredits: (s5Result?.totalCredits || 0) + (s6Result?.totalCredits || 0),
-      decision,
-    }, { transaction });
-  }
 
   // Commit seulement si transaction créée localement (pas externe)
   if (!isExternalTransaction) {
@@ -347,12 +357,24 @@ try {
   }
 
   // Retourner les résultats calculés (pas de res.json ici, c'est une fonction helper)
-  return {
+  const results = {
     success: true,
     annualAverage: parseFloat(annualAverage).toFixed(2),
     decision,
+    mention,
     totalCredits: (s5Result?.totalCredits || 0) + (s6Result?.totalCredits || 0),
+    annualResult: {
+      average: parseFloat(annualAverage).toFixed(2),
+      decision,
+      mention,
+      totalCredits: (s5Result?.totalCredits || 0) + (s6Result?.totalCredits || 0),
+      academicYear: '2024-2025'
+    },
+    semesterResults
   };
+  
+  console.log('📊 recalculateAllForStudent retourne:', results);
+  return results;
 } catch (error) {
   // Annuler la transaction en cas d'erreur (seulement si pas externe et pas déjà finished)
   if (!isExternalTransaction && transaction && !transaction.finished) {

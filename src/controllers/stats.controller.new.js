@@ -132,23 +132,58 @@ const getDashboardStats = async (req, res, next) => {
 
 const getStudentPersonalStats = async (req, res, next) => {
   try {
-    const studentId = req.user?.studentId || req.params.studentId;
-    if (!studentId) return res.status(400).json({ success: false, message: 'Student ID required' });
+    const { Student } = require('../models');
+
+    console.log('[getStudentPersonalStats] User email:', req.user.email);
+    console.log('[getStudentPersonalStats] User role:', req.user.role);
+
+    // Récupérer l'étudiant basé sur l'email de l'utilisateur connecté
+    const matricule = req.user.email.replace('@student.inptic.ga', '');
+    console.log('[getStudentPersonalStats] Matricule extrait:', matricule);
+
+    const student = await Student.findOne({
+      where: { matricule }
+    });
+
+    if (!student) {
+      console.log('[getStudentPersonalStats] ❌ Étudiant non trouvé pour matricule:', matricule);
+      return res.status(404).json({ success: false, message: 'Étudiant non trouvé' });
+    }
+
+    console.log('[getStudentPersonalStats] ✅ Étudiant trouvé:', student.id, student.firstName, student.lastName);
+    const studentId = student.id;
 
     const grades = await Grade.findAll({
       where: { studentId },
       include: [
-        { model: Subject, attributes: ['name'] },
-        { model: Semester, attributes: ['code'] },
+        {
+          model: Subject,
+          attributes: ['name'],
+          include: [
+            {
+              model: require('../models').UE,
+              as: 'UE',
+              include: [
+                {
+                  model: require('../models').Semester,
+                  as: 'Semester',
+                  attributes: ['code']
+                }
+              ]
+            }
+          ]
+        }
       ],
       order: [['dateRecorded', 'DESC']],
     });
+
+    console.log('[getStudentPersonalStats] Nombre de notes trouvées:', grades.length);
 
     const myGrades = grades.map(g => ({
       subject: g.Subject?.name || 'Inconnu',
       type: g.type,
       value: g.value,
-      semester: g.Semester?.code || '—',
+      semester: g.Subject?.UE?.Semester?.code || '—',
     }));
 
     const annual = await AnnualResult.findOne({
@@ -169,11 +204,19 @@ const getStudentPersonalStats = async (req, res, next) => {
     const myAbsences = absences.reduce((s, a) => s + (a.hours || 0), 0);
     const myAbsencePenalty = calculateAbsencePenalty(myAbsences);
 
+    console.log('[getStudentPersonalStats] Données envoyées:', {
+      myGradesCount: myGrades.length,
+      myAverage,
+      myRank,
+      totalStudents
+    });
+
     res.json({
       success: true,
       data: { myGrades, myAverage, myRank, totalStudents, myAbsences, myAbsencePenalty },
     });
   } catch (error) {
+    console.log('[getStudentPersonalStats] ❌ Erreur:', error);
     next(error);
   }
 };

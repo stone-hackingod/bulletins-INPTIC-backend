@@ -1,5 +1,7 @@
 ﻿const jwt = require('jsonwebtoken');
 const { User } = require('../models');
+const emailService = require('../services/emailService');
+const ActivityService = require('../services/activityService');
 
 const generateToken = (user) => {
   return jwt.sign(
@@ -19,6 +21,19 @@ const login = async (req, res, next) => {
     }
     
     const token = generateToken(user);
+    
+    // Envoyer une notification email à l'admin (async, non bloquant)
+    const clientIP = req.ip || req.connection.remoteAddress || req.headers['x-forwarded-for'];
+    const userAgent = req.headers['user-agent'];
+    
+    emailService.notifyNewLogin(user, clientIP).catch(err => {
+      console.error('Erreur notification email login:', err);
+    });
+
+    // Logger l'activité de connexion
+    ActivityService.logLogin(user, clientIP, userAgent).catch(err => {
+      console.error('Erreur logging activité login:', err);
+    });
     
     res.json({
       success: true,
@@ -135,19 +150,24 @@ const updateUser = async (req, res, next) => {
 const deleteUser = async (req, res, next) => {
   try {
     const { id } = req.params;
-    
+
     const user = await User.findByPk(id);
     if (!user) {
       return res.status(404).json({ success: false, message: 'Utilisateur non trouvé' });
     }
-    
+
     // Empêcher la suppression de son propre compte
     if (user.id === req.user.id) {
       return res.status(400).json({ success: false, message: 'Vous ne pouvez pas supprimer votre propre compte' });
     }
-    
+
     await user.destroy();
-    
+
+    // Envoyer une notification email à l'admin (async, non bloquant)
+    emailService.notifyDeleteUser(user, req.user).catch(err => {
+      console.error('Erreur notification email delete user:', err);
+    });
+
     res.json({
       success: true,
       message: 'Utilisateur supprimé avec succès'

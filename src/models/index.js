@@ -16,9 +16,16 @@ const GroupUE = require('./GroupUE');
 const TeacherGroup = require('./TeacherGroup');
 const TeacherSubject = require('./TeacherSubject');
 
+// Initialiser le modèle ActivityLog
+const ActivityLog = require('./ActivityLog')(sequelize);
+
 // User associations
 User.hasMany(AuditLog, { foreignKey: 'userId' });
 AuditLog.belongsTo(User, { foreignKey: 'userId' });
+
+// ActivityLog associations
+User.hasMany(ActivityLog, { foreignKey: 'userId' });
+ActivityLog.belongsTo(User, { foreignKey: 'userId', as: 'user' });
 
 // Group associations
 Group.hasMany(Student, { foreignKey: 'groupId' });
@@ -98,6 +105,7 @@ module.exports = {
   SemesterResult,
   AnnualResult,
   AuditLog,
+  ActivityLog,
   GroupUE,
   TeacherGroup,
   TeacherSubject

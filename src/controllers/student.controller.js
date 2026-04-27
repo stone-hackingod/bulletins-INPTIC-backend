@@ -1,5 +1,7 @@
 ﻿const { Student, Group, User } = require('../models');
 const bcrypt = require('bcryptjs');
+const emailService = require('../services/emailService');
+const ActivityService = require('../services/activityService');
 
 // Récupérer tous les étudiants
 const getAllStudents = async (req, res, next) => {
@@ -99,6 +101,16 @@ const createStudent = async (req, res, next) => {
     const studentWithGroup = await Student.findByPk(student.id, {
       include: [{ model: Group }]
     });
+
+    // Envoyer une notification email à l'admin (async, non bloquant)
+    emailService.notifyNewStudent(studentWithGroup, req.user).catch(err => {
+      console.error('Erreur notification email new student:', err);
+    });
+
+    // Logger l'activité de création d'étudiant
+    ActivityService.logCreateStudent(studentWithGroup, req.user).catch(err => {
+      console.error('Erreur logging activité create student:', err);
+    });
     
     res.status(201).json({ 
       success: true, 
@@ -142,12 +154,20 @@ const updateStudent = async (req, res, next) => {
 // Supprimer un étudiant
 const deleteStudent = async (req, res, next) => {
   try {
-    const student = await Student.findByPk(req.params.id);
+    const student = await Student.findByPk(req.params.id, {
+      include: [{ model: Group }]
+    });
     if (!student) {
       return res.status(404).json({ success: false, message: 'Étudiant non trouvé' });
     }
-    
+
     await student.destroy();
+
+    // Envoyer une notification email à l'admin (async, non bloquant)
+    emailService.notifyDeleteStudent(student, req.user).catch(err => {
+      console.error('Erreur notification email delete student:', err);
+    });
+
     res.json({ success: true, message: 'Étudiant supprimé' });
   } catch (error) {
     next(error);

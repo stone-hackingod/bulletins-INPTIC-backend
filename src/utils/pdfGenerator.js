@@ -353,7 +353,22 @@ class PDFGenerator {
       doc.text(`${totalAbs} heure(s)`, M + penW + 99, y + 3);
       y += 18;
 
-      const semAvg = semesterResult?.average;
+      // Calculer la moyenne du semestre à partir des UE (plus fiable que semesterResult.average)
+      let semAvg = null;
+      let totalWeighted = 0;
+      let totalCoeff = 0;
+      for (const ue of ues) {
+        const ueResult = ueResults.find((r) => r.ueId === ue.id);
+        const ueAvg = ueResult?.average;
+        const ueCoef = ue.coefficient || 1;
+        if (ueAvg !== null && ueAvg !== undefined && !Number.isNaN(parseFloat(ueAvg))) {
+          totalWeighted += parseFloat(ueAvg) * ueCoef;
+          totalCoeff += ueCoef;
+        }
+      }
+      if (totalCoeff > 0) {
+        semAvg = totalWeighted / totalCoeff;
+      }
       const semM =
         semAvg !== null && semAvg !== undefined && !Number.isNaN(parseFloat(semAvg))
           ? this.formatNumber(semAvg)
@@ -435,9 +450,13 @@ class PDFGenerator {
         xPos += boxW + 4;
       }
 
-      const semOk = semesterResult?.isValidated === true;
-      const semCreditsRaw = semesterResult?.totalCredits ?? 0;
-      const semCreditsAff = semOk ? totalSemCredits : semCreditsRaw;
+      // Calculer les crédits acquis à partir des UE (plus fiable que semesterResult.totalCredits)
+      const semCreditsAcquired = ueResults.reduce(
+        (sum, ue) => sum + (ue.creditsAcquired ?? 0), 0
+      );
+      const semOk = semesterResult?.isValidated === true || semCreditsAcquired >= totalSemCredits;
+      const semCreditsRequired = semesterResult?.totalCreditsRequired || totalSemCredits;
+      const semCreditsAff = semCreditsAcquired;
       const semComp =
         semOk &&
         ues.some((u) => {
@@ -452,7 +471,7 @@ class PDFGenerator {
       doc.text(`CRÉDITS ${(semester.name || 'SEMESTRE').toUpperCase()}`, xPos + 3, y + 4, { width: creditsBoxW - 6, align: 'center' });
       // Ligne 2: Nombre de crédits (gros)
       doc.fontSize(FS_TINY + 4).font('Helvetica-Bold').fillColor(semOk ? '#2E7D32' : '#C62828');
-      doc.text(`${semCreditsAff}/${totalSemCredits}`, xPos + 3, y + 18, { width: creditsBoxW - 6, align: 'center' });
+      doc.text(`${semCreditsAff}/${semCreditsRequired}`, xPos + 3, y + 18, { width: creditsBoxW - 6, align: 'center' });
       // Ligne 3: Status
       doc.fontSize(FS_TINY - 0.5).fillColor(BLUE);
       let semStatus = 'Non validé';
@@ -464,7 +483,8 @@ class PDFGenerator {
       let decisionLine = 'Décision du Jury : ';
       if (!semesterResult || semesterResult.average === null) {
         decisionLine += 'En attente';
-      } else if (semesterResult.isValidated) {
+      } else if (semOk) {
+        // Utiliser semOk (basé sur les crédits UE) au lieu de semesterResult.isValidated
         decisionLine += `${semester.name || 'Semestre'} validé`;
       } else {
         const avg = parseFloat(semesterResult.average);
@@ -582,21 +602,27 @@ class PDFGenerator {
         y += rowH;
       };
 
+      // Calculer les crédits à partir des UE pour plus de fiabilité
+      const s5Credits = (semester5Data.ues || []).reduce((sum, ue) => sum + (ue.creditsAcquired || 0), 0);
+      const s6Credits = (semester6Data.ues || []).reduce((sum, ue) => sum + (ue.creditsAcquired || 0), 0);
+      const s5Validated = semester5Result?.isValidated || s5Credits >= 30;
+      const s6Validated = semester6Result?.isValidated || s6Credits >= 30;
+      
       drawRow(
         'Semestre 5',
         semester5Result?.average,
         semester5Data.classAverage,
-        `${semester5Result?.totalCredits || 0}/30`,
+        `${s5Credits}/30`,
         semester5Data.rank,
-        semester5Result?.isValidated ? 'Validé' : 'Non validé'
+        s5Validated ? 'Validé' : 'Non validé'
       );
       drawRow(
         'Semestre 6',
         semester6Result?.average,
         semester6Data.classAverage,
-        `${semester6Result?.totalCredits || 0}/30`,
+        `${s6Credits}/30`,
         semester6Data.rank,
-        semester6Result?.isValidated ? 'Validé' : 'Non validé'
+        s6Validated ? 'Validé' : 'Non validé'
       );
 
       doc.rect(M, y, TABLE_W, 20).stroke(BLUE);

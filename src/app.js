@@ -16,6 +16,7 @@ const subjectRoutes = require('./routes/subject.routes');
 const studentGradesRoutes = require('./routes/studentGrades.routes');
 const groupUERoutes = require('./routes/groupUE.routes');
 const teacherGroupRoutes = require('./routes/teacherGroup.routes');
+const activityRoutes = require('./routes/activity.routes');
 
 const errorMiddleware = require('./middlewares/error.middleware');
 
@@ -41,6 +42,7 @@ app.use('/api/ues', ueRoutes);
 app.use('/api/subjects', subjectRoutes);
 app.use('/api/student', studentGradesRoutes);
 app.use('/api', groupUERoutes);
+app.use('/api/activities', activityRoutes);
 
 // Health check
 app.get('/api/health', (req, res) => {
